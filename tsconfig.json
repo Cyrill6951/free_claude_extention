@@ -1,0 +1,594 @@
+import * as vscode from 'vscode';
+import { streamChat, ChatMessage, ContentPart } from './chatClient';
+import {
+  listModelsForCurrentMode, MODEL_PROFILES, modelSupportsVision, PROVIDERS, ProviderId,
+  hasApiKey, fetchNvidiaModels
+} from './providers';
+import {
+  parseEdits, previewEdit, applyEdit, undoEdit, AGENT_SYSTEM_PROMPT, ProposedEdit, EditSnapshot
+} from './agentEdits';
+import { SessionStore, Session, deriveTitle } from './sessions';
+import { parseSlash, allCommands, CustomSlash } from './slashCommands';
+import { estimateConversationTokens, formatTokens } from './tokens';
+
+interface ContextItem {
+  kind: 'selection' | 'file';
+  path: string;
+  startLine?: number;
+  endLine?: number;
+  content: string;
+}
+
+interface ImageAttachment {
+  name: string;
+  dataUrl: string; // data:image/...;base64,...
+}
+
+export class ChatViewProvider implements vscode.WebviewViewProvider {
+  public static readonly viewType = 'freeClaudeChat.view';
+
+  private view?: vscode.WebviewView;
+  private contextItems: ContextItem[] = [];
+  private images: ImageAttachment[] = [];
+  private agentTerminal?: vscode.Terminal;
+  private currentCancel?: vscode.CancellationTokenSource;
+  private store: SessionStore;
+  private current: Session;
+  private undoStack: EditSnapshot[] = [];
+
+  constructor(private readonly ctx: vscode.ExtensionContext) {
+    this.store = new SessionStore(ctx);
+    this.current = this.store.newSession();
+  }
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    view.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.ctx.extensionUri, 'media')]
+    };
+    view.webview.html = this.getHtml(view.webview);
+
+    view.webview.onDidReceiveMessage(async (msg) => {
+      switch (msg.type) {
+        case 'ready':
+          this.postModels();
+          this.postSessions();
+          this.postSlashCommands();
+          this.replayCurrent();
+          this.postTokens();
+          break;
+        case 'send':
+          await this.handleSend(msg.text, !!msg.agent);
+          break;
+        case 'stop':
+          this.currentCancel?.cancel();
+          break;
+        case 'newSession':
+          this.newSession();
+          break;
+        case 'loadSession':
+          this.loadSession(msg.id);
+          break;
+        case 'deleteSession':
+          await this.store.delete(msg.id);
+          this.postSessions();
+          break;
+        case 'clearSessions':
+          await this.store.clearAll();
+          this.postSessions();
+          break;
+        case 'attachImage':
+          await this.pickImage();
+          break;
+        case 'addImageData':
+          // dataUrl пришёл из webview (drag-and-drop или вставка из буфера)
+          if (typeof msg.dataUrl === 'string' && msg.dataUrl.startsWith('data:image/')) {
+            this.images.push({ name: msg.name || 'pasted-image', dataUrl: msg.dataUrl });
+            this.postAttachments();
+          }
+          break;
+        case 'exportSessions':
+          await this.exportSessions();
+          break;
+        case 'importSessions':
+          await this.importSessions();
+          break;
+        case 'removeImage':
+          this.images.splice(msg.index, 1);
+          this.postAttachments();
+          break;
+        case 'clearContext':
+          this.contextItems = [];
+          this.postAttachments();
+          break;
+        case 'removeContext':
+          this.contextItems.splice(msg.index, 1);
+          this.postAttachments();
+          break;
+        case 'setModel':
+          await vscode.workspace.getConfiguration('freeClaudeChat')
+            .update('model', msg.model, this.cfgTarget());
+          this.postModels();
+          break;
+        case 'setProvider': {
+          const cfg2 = vscode.workspace.getConfiguration('freeClaudeChat');
+          await cfg2.update('provider', msg.provider, this.cfgTarget());
+          // при смене провайдера выставим его модель по умолчанию
+          const def = PROVIDERS[msg.provider as ProviderId]?.defaultModel || '';
+          if (def) await cfg2.update('model', def, this.cfgTarget());
+          this.postModels();
+          break;
+        }
+        case 'applyProfile':
+          await this.applyProfile(msg.id);
+          break;
+        case 'runInTerminal':
+          this.runInTerminal(msg.command);
+          break;
+        case 'previewEdit':
+          await previewEdit(msg.edit as ProposedEdit);
+          break;
+        case 'applyEdit': {
+          const snap = await applyEdit(msg.edit as ProposedEdit);
+          if (snap) {
+            this.undoStack.push(snap);
+            vscode.window.showInformationMessage(`Применено: ${msg.edit.path}`);
+            this.post({ type: 'editApplied', path: msg.edit.path, canUndo: true });
+          }
+          break;
+        }
+        case 'undoLastEdit':
+          await this.undoLast();
+          break;
+        case 'undoAllEdits':
+          await this.undoAll();
+          break;
+        case 'openSettings':
+          vscode.commands.executeCommand('workbench.action.openSettings', 'freeClaudeChat');
+          break;
+        case 'setApiKey':
+          vscode.commands.executeCommand('freeClaudeChat.setApiKey');
+          break;
+      }
+    });
+
+    this.postAttachments();
+  }
+
+  public addContext(item: ContextItem) {
+    this.contextItems.push(item);
+    this.postAttachments();
+  }
+
+  public newSession() {
+    if (this.current.messages.length > 0) {
+      // текущая уже сохранена в handleSend; просто начинаем новую
+    }
+    this.current = this.store.newSession();
+    this.contextItems = [];
+    this.images = [];
+    this.post({ type: 'reset' });
+    this.postAttachments();
+    this.postSessions();
+    this.postTokens();
+  }
+
+  private loadSession(id: string) {
+    const s = this.store.get(id);
+    if (!s) return;
+    this.current = JSON.parse(JSON.stringify(s));
+    this.contextItems = [];
+    this.images = [];
+    this.undoStack = [];
+    this.post({ type: 'reset' });
+    this.replayCurrent();
+    this.postAttachments();
+    this.postTokens();
+  }
+
+  private replayCurrent() {
+    for (const m of this.current.messages) {
+      if (m.role === 'system') continue;
+      const text = this.contentToText(m.content);
+      const imgs = this.contentToImages(m.content);
+      this.post({ type: 'replayMessage', role: m.role, text, images: imgs });
+      if (m.role === 'assistant') {
+        const edits = parseEdits(text);
+        if (edits.length) this.post({ type: 'replayEdits', edits });
+      }
+    }
+  }
+
+  public openAgentTerminal() {
+    this.getTerminal().show();
+  }
+
+  public triggerExport() { return this.exportSessions(); }
+  public triggerImport() { return this.importSessions(); }
+  public triggerUndo() { return this.undoLast(); }
+  public triggerUndoAll() { return this.undoAll(); }
+  /** Перерисовать шапку (модели/ключ) — напр. после сохранения ключа. */
+  public refresh() { this.postModels(); }
+
+  private getCustomCommands(): CustomSlash[] {
+    return vscode.workspace.getConfiguration('freeClaudeChat').get<CustomSlash[]>('customSlashCommands', []) || [];
+  }
+
+  /** Куда сохранять выбор: в workspace (если открыта папка), иначе глобально. */
+  private cfgTarget(): vscode.ConfigurationTarget {
+    return vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length
+      ? vscode.ConfigurationTarget.Workspace
+      : vscode.ConfigurationTarget.Global;
+  }
+
+  private async undoLast() {
+    const snap = this.undoStack.pop();
+    if (!snap) {
+      vscode.window.showInformationMessage('Нет правок для отката.');
+      return;
+    }
+    const ok = await undoEdit(snap);
+    if (ok) {
+      vscode.window.showInformationMessage(`Откат выполнен: ${snap.path}`);
+      this.post({ type: 'editUndone', path: snap.path, hasMore: this.undoStack.length > 0 });
+    }
+  }
+
+  private async undoAll() {
+    if (this.undoStack.length === 0) {
+      vscode.window.showInformationMessage('Нет правок для отката.');
+      return;
+    }
+    const confirm = await vscode.window.showWarningMessage(
+      `Откатить все правки этой сессии (${this.undoStack.length})?`, 'Откатить', 'Отмена'
+    );
+    if (confirm !== 'Откатить') return;
+    let count = 0;
+    // откатываем в обратном порядке
+    while (this.undoStack.length) {
+      const snap = this.undoStack.pop()!;
+      if (await undoEdit(snap)) { count++; this.post({ type: 'editUndone', path: snap.path }); }
+    }
+    vscode.window.showInformationMessage(`Откатано правок: ${count}`);
+  }
+
+  private postSlashCommands() {
+    this.post({
+      type: 'slashCommands',
+      commands: allCommands(this.getCustomCommands()).map((c) => ({ name: c.name, title: c.title, hint: c.hint }))
+    });
+  }
+
+  private postTokens() {
+    const cfg = vscode.workspace.getConfiguration('freeClaudeChat');
+    if (!cfg.get<boolean>('showTokenCounter', true)) {
+      this.post({ type: 'tokens', show: false });
+      return;
+    }
+    const n = estimateConversationTokens(this.current.messages);
+    this.post({ type: 'tokens', show: true, tokens: n, label: formatTokens(n) });
+  }
+
+  private getTerminal(): vscode.Terminal {
+    if (!this.agentTerminal || this.agentTerminal.exitStatus !== undefined) {
+      this.agentTerminal = vscode.window.createTerminal('Free Claude Agent');
+    }
+    return this.agentTerminal;
+  }
+
+  private runInTerminal(command: string) {
+    const t = this.getTerminal();
+    t.show();
+    t.sendText(command, true);
+  }
+
+  private async pickImage() {
+    const uris = await vscode.window.showOpenDialog({
+      canSelectMany: true,
+      filters: { 'Изображения': ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] },
+      openLabel: 'Прикрепить'
+    });
+    if (!uris) return;
+    for (const uri of uris) {
+      try {
+        const bytes = await vscode.workspace.fs.readFile(uri);
+        const ext = (uri.path.split('.').pop() || 'png').toLowerCase();
+        const mime = ext === 'jpg' ? 'jpeg' : ext;
+        const b64 = Buffer.from(bytes).toString('base64');
+        this.images.push({
+          name: uri.path.split('/').pop() || 'image',
+          dataUrl: `data:image/${mime};base64,${b64}`
+        });
+      } catch (e) {
+        vscode.window.showErrorMessage('Не удалось прочитать изображение: ' + String(e));
+      }
+    }
+    this.postAttachments();
+  }
+
+  private async exportSessions() {
+    const sessions = this.store.raw();
+    if (sessions.length === 0) {
+      vscode.window.showInformationMessage('Нет сессий для экспорта.');
+      return;
+    }
+    const uri = await vscode.window.showSaveDialog({
+      filters: { JSON: ['json'] },
+      defaultUri: vscode.Uri.file('free-claude-sessions.json'),
+      saveLabel: 'Экспортировать сессии'
+    });
+    if (!uri) return;
+    const payload = { kind: 'free-claude-chat.sessions', version: 1, exportedAt: Date.now(), sessions };
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(JSON.stringify(payload, null, 2), 'utf8'));
+    vscode.window.showInformationMessage(`Экспортировано сессий: ${sessions.length}`);
+  }
+
+  private async importSessions() {
+    const uris = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      filters: { JSON: ['json'] },
+      openLabel: 'Импортировать'
+    });
+    if (!uris || !uris[0]) return;
+    try {
+      const bytes = await vscode.workspace.fs.readFile(uris[0]);
+      const parsed = JSON.parse(Buffer.from(bytes).toString('utf8'));
+      const list: Session[] = Array.isArray(parsed) ? parsed : parsed.sessions;
+      if (!Array.isArray(list)) {
+        vscode.window.showErrorMessage('Неверный формат файла сессий.');
+        return;
+      }
+      const added = await this.store.importSessions(list);
+      this.postSessions();
+      vscode.window.showInformationMessage(`Импорт завершён. Новых сессий: ${added}, всего обработано: ${list.length}.`);
+    } catch (e) {
+      vscode.window.showErrorMessage('Не удалось импортировать: ' + String(e));
+    }
+  }
+
+  private buildContextBlock(): string {
+    if (this.contextItems.length === 0) return '';
+    const max = vscode.workspace.getConfiguration('freeClaudeChat').get<number>('maxContextChars', 60000);
+    let out = '\n\n--- Контекст из рабочего пространства ---\n';
+    for (const it of this.contextItems) {
+      const header = it.kind === 'selection'
+        ? `Файл ${it.path} (строки ${it.startLine}-${it.endLine}):`
+        : `Файл ${it.path}:`;
+      out += `\n${header}\n\`\`\`\n${it.content}\n\`\`\`\n`;
+    }
+    if (out.length > max) out = out.slice(0, max) + '\n[контекст усечён]\n';
+    return out;
+  }
+
+  private async handleSend(text: string, agent: boolean) {
+    if (!this.view) return;
+    const cfg = vscode.workspace.getConfiguration('freeClaudeChat');
+
+    // Слэш-команды: разворачиваем в полноценный промпт, можем включить агентный режим
+    let effectiveText = text;
+    let displayText = text;
+    const slash = parseSlash(text, this.getCustomCommands());
+    if (slash) {
+      effectiveText = slash.prompt;
+      if (slash.command.agent) agent = true;
+    }
+
+    const agentEnabled = cfg.get<boolean>('enableAgentEdits', true) && agent;
+
+    if (this.current.messages.length === 0) {
+      const sys = agentEnabled
+        ? AGENT_SYSTEM_PROMPT
+        : 'Ты — помощник-программист в VS Code. Отвечай кратко и по делу, на русском. Код давай в блоках.';
+      this.current.messages.push({ role: 'system', content: sys });
+    }
+
+    const textPart = effectiveText + this.buildContextBlock();
+
+    // Собираем мультимодальный контент, если есть картинки
+    let userContent: string | ContentPart[];
+    const imagesForUi = this.images.map((i) => i.dataUrl);
+    if (this.images.length > 0) {
+      const parts: ContentPart[] = [{ type: 'text', text: textPart }];
+      for (const img of this.images) {
+        parts.push({ type: 'image_url', image_url: { url: img.dataUrl } });
+      }
+      userContent = parts;
+    } else {
+      userContent = textPart;
+    }
+
+    this.current.messages.push({ role: 'user', content: userContent });
+
+    // очищаем вложения
+    this.contextItems = [];
+    this.images = [];
+    this.postAttachments();
+
+    this.post({ type: 'userMessage', text: displayText, images: imagesForUi });
+    this.postTokens();
+    this.post({ type: 'assistantStart' });
+
+    this.currentCancel = new vscode.CancellationTokenSource();
+    let assistantText = '';
+
+    await streamChat(this.ctx, this.current.messages, undefined, this.currentCancel.token, {
+      onDelta: (d) => {
+        assistantText += d;
+        this.post({ type: 'assistantDelta', text: d });
+      },
+      onDone: async (full) => {
+        this.current.messages.push({ role: 'assistant', content: full });
+        // заголовок + сохранение
+        if (this.current.title === 'Новая сессия') {
+          this.current.title = deriveTitle(this.current.messages);
+        }
+        await this.store.save(this.current);
+        this.postSessions();
+        this.postTokens();
+        const edits = agentEnabled ? parseEdits(full) : [];
+        this.post({ type: 'assistantDone', edits });
+      },
+      onError: (err) => {
+        const is429 = /\b429\b|rate.?limit|too many requests/i.test(err);
+        this.post({ type: 'error', text: err, rateLimited: is429 });
+      }
+    });
+  }
+
+  // ---- helpers для контента ----
+  private contentToText(content: string | ContentPart[]): string {
+    if (typeof content === 'string') return content;
+    return content.filter((p) => p.type === 'text').map((p: any) => p.text).join('\n');
+  }
+  private contentToImages(content: string | ContentPart[]): string[] {
+    if (typeof content === 'string') return [];
+    return content.filter((p) => p.type === 'image_url').map((p: any) => p.image_url.url);
+  }
+
+  // ---- постинг состояния в webview ----
+  private async postModels() {
+    const info = listModelsForCurrentMode();
+    let models = info.models;
+    // динамический каталог для NVIDIA
+    if (info.mode !== 'router' && info.provider === 'nvidia') {
+      try { models = await fetchNvidiaModels(this.ctx); } catch { /* фолбэк ниже */ }
+      if (!models || !models.length) models = info.models;
+    }
+    const current = vscode.workspace.getConfiguration('freeClaudeChat').get<string>('model', models[0] || '');
+    const vision = modelSupportsVision(info.provider as ProviderId, current);
+    // есть ли ключ у текущего провайдера (для индикатора 🔑)
+    let keyOk = true;
+    if (info.mode !== 'router') {
+      try { keyOk = await hasApiKey(this.ctx, info.provider as ProviderId); } catch { keyOk = false; }
+    }
+    this.post({
+      type: 'models',
+      ...info,
+      models,
+      current,
+      vision,
+      keyOk,
+      profiles: MODEL_PROFILES.map((p) => ({ id: p.id, label: p.label }))
+    });
+  }
+
+  private async applyProfile(id: string) {
+    const prof = MODEL_PROFILES.find((p) => p.id === id);
+    if (!prof) return;
+    const cfg = vscode.workspace.getConfiguration('freeClaudeChat');
+    const tgt = this.cfgTarget();
+    if (prof.router) {
+      // профиль авто-fallback: режим router (локальный CCR с переключением провайдеров при 429)
+      await cfg.update('backendMode', 'router', tgt);
+      await cfg.update('model', prof.model, tgt);
+      vscode.window.showInformationMessage(
+        'Профиль «Авто-fallback»: режим router. Запусти роутер (scripts\\start-ccr.bat) и задай ключи провайдеров.'
+      );
+    } else {
+      await cfg.update('backendMode', 'direct', tgt);
+      await cfg.update('provider', prof.provider, tgt);
+      await cfg.update('model', prof.model, tgt);
+      vscode.window.showInformationMessage(`Профиль: ${prof.label} → ${prof.provider}/${prof.model}`);
+    }
+    this.postModels();
+  }
+
+  private postSessions() {
+    const sessions = this.store.list().map((s) => ({
+      id: s.id, title: s.title, updatedAt: s.updatedAt, current: s.id === this.current.id
+    }));
+    this.post({ type: 'sessions', sessions, currentId: this.current.id });
+  }
+
+  private postAttachments() {
+    this.post({
+      type: 'attachments',
+      context: this.contextItems.map((c) => ({
+        kind: c.kind, path: c.path, startLine: c.startLine, endLine: c.endLine
+      })),
+      images: this.images.map((i) => ({ name: i.name, dataUrl: i.dataUrl }))
+    });
+  }
+
+  private post(message: any) {
+    this.view?.webview.postMessage(message);
+  }
+
+  private getHtml(webview: vscode.Webview): string {
+    const nonce = getNonce();
+    const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.ctx.extensionUri, 'media', 'main.js'));
+    const hlUri = webview.asWebviewUri(vscode.Uri.joinPath(this.ctx.extensionUri, 'media', 'highlight.js'));
+    const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.ctx.extensionUri, 'media', 'styles.css'));
+    const csp = [
+      `default-src 'none'`,
+      `img-src ${webview.cspSource} data:`,
+      `style-src ${webview.cspSource} 'unsafe-inline'`,
+      `script-src 'nonce-${nonce}'`,
+      `font-src ${webview.cspSource}`
+    ].join('; ');
+
+    return /* html */ `<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="${csp}">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link href="${styleUri}" rel="stylesheet">
+  <title>Free Claude Chat</title>
+</head>
+<body>
+  <div id="toolbar">
+    <select id="provider" title="Провайдер"></select>
+    <select id="model" title="Модель"></select>
+    <button id="historyBtn" title="История сессий">🕘</button>
+    <button id="newBtn" title="Новая сессия">＋</button>
+    <button id="keyBtn" title="Задать API-ключ">🔑</button>
+    <button id="settingsBtn" title="Настройки">⚙</button>
+  </div>
+  <div id="toolbar2">
+    <select id="profile" title="Профиль (пресет)"><option value="">⚡ Профиль…</option></select>
+    <label id="agentToggle" title="Разрешить правку файлов">
+      <input type="checkbox" id="agent"> Агент
+    </label>
+    <span id="tokenCounter" title="Примерно токенов в сессии" class="hidden"></span>
+  </div>
+
+  <div id="historyPanel" class="hidden">
+    <div class="historyHeader">
+      <span>История</span>
+      <span class="histActions">
+        <button id="exportSessions" title="Экспорт в JSON">⬇</button>
+        <button id="importSessions" title="Импорт из JSON">⬆</button>
+        <button id="clearSessions" title="Очистить всё">🗑</button>
+      </span>
+    </div>
+    <input id="sessionSearch" type="text" placeholder="🔍 Поиск по истории…">
+    <div id="sessionList"></div>
+  </div>
+
+  <div id="attachments"></div>
+  <div id="messages"></div>
+
+  <div id="composer">
+    <textarea id="input" rows="3" placeholder="Спроси что-нибудь… (Ctrl+Enter — отправить)"></textarea>
+    <div id="composerBtns">
+      <button id="imgBtn" class="hidden" title="Прикрепить изображение (модель с поддержкой vision)">🖼</button>
+      <button id="sendBtn">Отправить</button>
+      <button id="stopBtn" disabled>Стоп</button>
+    </div>
+  </div>
+
+  <script nonce="${nonce}" src="${hlUri}"></script>
+  <script nonce="${nonce}" src="${scriptUri}"></script>
+</body>
+</html>`;
+  }
+}
+
+function getNonce(): string {
+  let text = '';
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  for (let i = 0; i < 32; i++) text += chars.charAt(Math.floor(Math.random() * chars.length));
+  return text;
+}

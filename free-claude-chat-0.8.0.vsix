@@ -1,0 +1,75 @@
+# Публикация расширения в VS Code Marketplace и Open VSX.
+# Запускается при создании git-тега вида v0.2.0 (или вручную через workflow_dispatch).
+#
+# Нужны секреты репозитория:
+#   VSCE_PAT  — Personal Access Token для VS Code Marketplace
+#               (https://dev.azure.com → Marketplace (Manage) scope)
+#   OVSX_PAT  — токен Open VSX (https://open-vsx.org/user-settings/tokens)
+#
+# Перед первой публикацией:
+#   - на Marketplace создай publisher и укажи его в package.json ("publisher")
+#   - на Open VSX выполни один раз:  npx ovsx create-namespace <publisher> -p $OVSX_PAT
+
+name: Publish Extension
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dryRun:
+        description: 'Только собрать .vsix, без публикации'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # для прикрепления .vsix к релизу
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vscode-extension
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: vscode-extension/package-lock.json
+
+      - name: Install deps
+        run: npm ci || npm install
+
+      - name: Build
+        run: npm run build
+
+      - name: Package .vsix
+        run: npx @vscode/vsce package --no-dependencies -o free-claude-chat.vsix
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: vscode-extension/free-claude-chat.vsix
+
+      - name: Publish to VS Code Marketplace
+        if: ${{ github.event_name == 'push' || github.event.inputs.dryRun == 'false' }}
+        run: npx @vscode/vsce publish --no-dependencies --packagePath free-claude-chat.vsix
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+
+      - name: Publish to Open VSX
+        if: ${{ github.event_name == 'push' || github.event.inputs.dryRun == 'false' }}
+        run: npx ovsx publish free-claude-chat.vsix --no-dependencies
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+
+      - name: Attach .vsix to GitHub Release
+        if: ${{ github.event_name == 'push' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          files: vscode-extension/free-claude-chat.vsix

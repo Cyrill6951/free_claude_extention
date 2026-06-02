@@ -1,0 +1,94 @@
+# 🛠 Решение частых проблем
+
+### `'claude' / 'ccr' не является внутренней или внешней командой`
+Пакеты не установились или PATH не обновился.
+- Запусти `scripts\1-install.bat`.
+- Закрой и заново открой PowerShell/cmd (или перезагрузи ПК).
+- Проверь: `npm root -g` — там должны быть папки `@anthropic-ai` и `@musistudio`.
+
+### `node не найден`
+Не установлен Node.js. Поставь LTS с https://nodejs.org, перезапусти терминал.
+
+### `OPENROUTER_API_KEY` пустой / 401 Unauthorized
+- Запусти `scripts\2-set-key.bat`, вставь ключ `sk-or-v1-...`.
+- После `setx` **обязательно** закрой и открой окно заново — переменные читаются при старте.
+- Проверь в PowerShell: `echo $env:OPENROUTER_API_KEY`.
+
+### `No endpoints found that support tool use` / падает на правке файлов
+Модель не умеет tool-calling. Переключись на модель с ✅ из `FREE_MODELS.md`:
+```
+/model openrouter,deepseek/deepseek-chat-v3-0324:free
+```
+
+### `429 Rate limit exceeded`
+Превышен бесплатный лимит модели. Варианты:
+- Переключись на другую `:free` модель.
+- Используй Groq (`start-groq.bat`) — другой пул лимитов.
+- Подожди (лимит сбрасывается поминутно/посуточно).
+
+### Роутер не стартует / порт 3456 занят
+```powershell
+ccr stop
+ccr restart
+```
+Или смени `"PORT"` в `config.json`.
+
+### Где лежит конфиг роутера
+`C:\Users\ТВОЁ_ИМЯ\.claude-code-router\config.json`
+После правки выполни `ccr restart`.
+
+### Claude Code просит логин в аккаунт Anthropic
+В варианте B убедись, что заданы `ANTHROPIC_BASE_URL` и `ANTHROPIC_API_KEY`
+(их выставляет `start-direct.bat`). В варианте A запускай через `ccr code`, а не голый `claude`.
+
+### Кириллица в батниках выглядит крякозябрами
+Это косметика консоли. Файлы используют `chcp 65001` (UTF-8). На работу не влияет.
+
+### OpenCode: `opencode` не найден
+Установи CLI (`scripts\install-opencode.bat` или `npm install -g opencode-ai`),
+перезапусти терминал. Проверь: `opencode --version`.
+
+### OpenCode: `ProviderModelNotFoundError`
+Указывай модель с префиксом провайдера: `openrouter/<provider>/<model>`,
+например `openrouter/qwen/qwen3-coder:free`. Проверь, что ключ привязан (`/connect`).
+
+### OpenCode: где лежит конфиг/ключ
+- Глобальный конфиг: `C:\Users\Имя\.config\opencode\opencode.json`
+- Ключи авторизации: `C:\Users\Имя\.local\share\opencode\auth.json`
+- Локальный конфиг проекта: `opencode.json` в корне папки проекта (приоритетнее глобального).
+
+### VS Code: расширение не видит CLI (claude/ccr/opencode)
+VS Code мог запуститься со старым PATH. **Полностью перезапусти** VS Code (не «Reload window»).
+Проверь в терминале VS Code `where opencode` / `where claude`. При необходимости укажи путь
+к бинарю в настройках расширения (`opencode.binaryPath` / `opencodePath`).
+
+### VS Code: команда `code` не найдена в батнике
+В VS Code: `Ctrl+Shift+P` → "Shell Command: Install 'code' command in PATH",
+затем перезапусти терминал.
+
+### Авто-fallback при 429 (роутер) не срабатывает
+Проверь, что в `config.json` есть строка
+`"CUSTOM_ROUTER_PATH": "$HOME/.claude-code-router/custom-router.js"`,
+а сам файл `custom-router.js` лежит в `C:\Users\Имя\.claude-code-router\`.
+После изменений — `ccr restart`. Логи: `~/.claude-code-router/logs/ccr-*.log`.
+Чтобы fallback было куда переключаться, задай ключи нескольких провайдеров (`2-set-key.bat`).
+
+### PowerShell: «выполнение скриптов отключено в этой системе»
+`.ps1` блокирует ExecutionPolicy. Запускай так:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\StartCCR.ps1
+```
+или один раз разреши для пользователя:
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
+```
+
+### Обновление
+```powershell
+npm update -g @anthropic-ai/claude-code @musistudio/claude-code-router
+npm update -g opencode-ai
+```
+Если новая версия Claude Code сломала роутер — закрепи рабочую версию:
+```powershell
+npm install -g @anthropic-ai/claude-code@<версия>
+```

@@ -1,0 +1,133 @@
+import * as vscode from 'vscode';
+
+/**
+ * Агентная правка файлов.
+ *
+ * Модель просят возвращать изменения в виде блоков:
+ *
+ *   ```edit:relative/path/to/file.ts
+ *   <полное новое содержимое файла>
+ *   ```
+ *
+ * или для создания нового файла — тот же синтаксис.
+ * Мы извлекаем такие блоки, показываем дифф и применяем только после подтверждения.
+ */
+
+export interface ProposedEdit {
+  path: string;
+  newContent: string;
+}
+
+const EDIT_BLOCK = /```edit:([^\n`]+)\n([\s\S]*?)```/g;
+
+export function parseEdits(text: string): ProposedEdit[] {
+  const edits: ProposedEdit[] = [];
+  let m: RegExpExecArray | null;
+  EDIT_BLOCK.lastIndex = 0;
+  while ((m = EDIT_BLOCK.exec(text)) !== null) {
+    const path = m[1].trim();
+    let content = m[2];
+    // убрать один завершающий перевод строки, если есть
+    if (content.endsWith('\n')) content = content.slice(0, -1);
+    edits.push({ path, newContent: content });
+  }
+  return edits;
+}
+
+/** Показать дифф для одной правки во вкладке VS Code. */
+export async function previewEdit(edit: ProposedEdit): Promise<void> {
+  const root = vscode.workspace.workspaceFolders?.[0];
+  if (!root) {
+    vscode.window.showErrorMessage('Нет открытой папки рабочего пространства.');
+    return;
+  }
+  const target = vscode.Uri.joinPath(root.uri, edit.path);
+
+  let original = '';
+  try {
+    const bytes = await vscode.workspace.fs.readFile(target);
+    original = Buffer.from(bytes).toString('utf8');
+  } catch {
+    original = ''; // новый файл
+  }
+
+  // Виртуальные документы для diff-вью
+  const left = await vscode.workspace.openTextDocument({ content: original, language: guessLang(edit.path) });
+  const right = await vscode.workspace.openTextDocument({ content: edit.newContent, language: guessLang(edit.path) });
+  await vscode.commands.executeCommand('vscode.diff', left.uri, right.uri, `Правка: ${edit.path} (предпросмотр)`);
+}
+
+/** Применить правку к диску. Возвращает снапшот для возможного отката (или null при ошибке). */
+export async function applyEdit(edit: ProposedEdit): Promise<EditSnapshot | null> {
+  const root = vscode.workspace.workspaceFolders?.[0];
+  if (!root) {
+    vscode.window.showErrorMessage('Нет открытой папки рабочего пространства.');
+    return null;
+  }
+  const target = vscode.Uri.joinPath(root.uri, edit.path);
+
+  // снимок прежнего состояния (для undo)
+  let existed = false;
+  let prevContent = '';
+  try {
+    const bytes = await vscode.workspace.fs.readFile(target);
+    prevContent = Buffer.from(bytes).toString('utf8');
+    existed = true;
+  } catch {
+    existed = false;
+  }
+
+  try {
+    const dir = vscode.Uri.joinPath(target, '..');
+    await vscode.workspace.fs.createDirectory(dir);
+    await vscode.workspace.fs.writeFile(target, Buffer.from(edit.newContent, 'utf8'));
+    return { path: edit.path, existedBefore: existed, prevContent };
+  } catch (e) {
+    vscode.window.showErrorMessage(`Не удалось записать ${edit.path}: ${String(e)}`);
+    return null;
+  }
+}
+
+/** Снимок состояния файла до правки (для отката). */
+export interface EditSnapshot {
+  path: string;
+  existedBefore: boolean;
+  prevContent: string;
+}
+
+/** Откатить правку по снимку: вернуть прежнее содержимое или удалить созданный файл. */
+export async function undoEdit(snap: EditSnapshot): Promise<boolean> {
+  const root = vscode.workspace.workspaceFolders?.[0];
+  if (!root) return false;
+  const target = vscode.Uri.joinPath(root.uri, snap.path);
+  try {
+    if (snap.existedBefore) {
+      await vscode.workspace.fs.writeFile(target, Buffer.from(snap.prevContent, 'utf8'));
+    } else {
+      // файла не было — удаляем созданный
+      await vscode.workspace.fs.delete(target, { useTrash: true });
+    }
+    return true;
+  } catch (e) {
+    vscode.window.showErrorMessage(`Не удалось откатить ${snap.path}: ${String(e)}`);
+    return false;
+  }
+}
+
+function guessLang(path: string): string {
+  const ext = path.split('.').pop()?.toLowerCase() || '';
+  const map: Record<string, string> = {
+    ts: 'typescript', tsx: 'typescriptreact', js: 'javascript', jsx: 'javascriptreact',
+    py: 'python', json: 'json', md: 'markdown', html: 'html', css: 'css',
+    go: 'go', rs: 'rust', java: 'java', c: 'c', cpp: 'cpp', sh: 'shellscript', yml: 'yaml', yaml: 'yaml'
+  };
+  return map[ext] || 'plaintext';
+}
+
+/** Системная подсказка для агентного режима. */
+export const AGENT_SYSTEM_PROMPT =
+  'Ты — помощник-программист внутри VS Code. ' +
+  'Когда нужно изменить или создать файл, выводи ПОЛНОЕ новое содержимое файла в блоке вида:\n' +
+  '```edit:относительный/путь/файл.ext\n<всё содержимое>\n```\n' +
+  'Не используй частичные диффы. Сначала кратко поясни изменения, затем дай блоки edit. ' +
+  'Если правки не нужны — просто ответь текстом. Отвечай на русском.';

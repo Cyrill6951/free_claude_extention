@@ -1,0 +1,133 @@
+# 🆓 Free Claude Code — Windows
+
+Полный комплект для запуска **Claude Code бесплатно** с подключением бесплатных AI-моделей
+(OpenRouter, Groq, локальная Ollama).
+
+Здесь несколько рабочих вариантов:
+
+| Вариант | Что это | Кому подходит |
+|---|---|---|
+| **A. Claude Code Router (CCR)** | Официальный Claude Code CLI + прокси-маршрутизатор, который переключает модели и распределяет нагрузку | **Рекомендуется.** Полноценный агент с правкой файлов, командами, переключением моделей |
+| **B. Прямое подключение** | Claude Code CLI напрямую смотрит на OpenRouter через переменные окружения | Самый простой запуск, без прокси, но без умной маршрутизации |
+| **C. OpenCode** | Полностью open-source агент с похожим UX, OpenRouter подключается нативно (без прокси) | Кому нужен открытый аналог, мульти-сессии, ссылки на сессии |
+| **+ VS Code** | Интеграция любого из вариантов прямо в редактор (панель/диффы/терминал) | Кто работает в VS Code |
+| **D. VS Code расширение** | Собственная графическая оболочка в стиле Claude Code: чат, выбор модели, терминал, агентная правка файлов | Кто хочет GUI, а не CLI |
+
+> 🎛️ **Единая точка входа:** запусти `run.bat` (или `run.ps1`) — меню со всеми действиями.
+> 🗺️ **Схема работы:** см. `ARCHITECTURE.md`.
+
+> ⚖️ **Легальность.** Claude Code — это клиентское приложение. Перенаправляя его на другой backend
+> (OpenRouter/Groq/Ollama), вы используете не модели и не API Anthropic, а сам CLI как клиент.
+> Это не нарушает условия Anthropic для самого CLI.
+
+---
+
+## 📋 Содержимое папки
+
+> 🌍 English version: **README.en.md**
+
+```
+free-claude-code/
+├── README.md                         ← вы здесь
+├── README.en.md                      ← English version
+├── INSTALL_WINDOWS.md                ← пошаговая установка (варианты A/B/Groq/Ollama)
+├── OPENCODE.md                       ← вариант C: OpenCode (open-source аналог)
+├── VSCODE.md                         ← интеграция в VS Code (Claude Code и OpenCode)
+├── FREE_MODELS.md                    ← список бесплатных моделей + лимиты
+├── MODELS.md                         ← какие модели подключать и как настраивать (по инструментам)
+├── CHEATSHEET.md                     ← шпаргалка на 1 страницу (для печати)
+├── CI_CODE_REVIEW.md                 ← бесплатный AI-ревью PR в GitHub Actions
+├── TROUBLESHOOTING.md                ← решение частых ошибок
+├── CHANGELOG.md                      ← история изменений комплекта
+├── .claude-code-router/
+│   ├── config.json                   ← готовый конфиг роутера (вариант A)
+│   └── custom-router.js              ← авто-fallback между провайдерами при 429
+├── opencode/
+│   └── opencode.json                 ← готовый конфиг OpenCode (вариант C)
+├── docker/                           ← Dockerfile + compose для роутера в контейнере
+│   ├── Dockerfile
+│   ├── docker-compose.yml
+│   ├── .env.example
+│   └── README.md
+├── .github/workflows/
+│   └── ai-code-review.yml            ← workflow бесплатного AI code-review
+└── scripts/
+    ├── 1-install.bat                 ← установка Node-пакетов (Claude Code + Router)
+    ├── 2-set-key.bat                 ← сохранить API-ключи OpenRouter/Groq
+    ├── start-ccr.bat                 ← запуск варианта A (роутер + claude)
+    ├── start-direct.bat              ← запуск варианта B (прямое подключение)
+    ├── start-groq.bat                ← запуск через Groq (очень быстро)
+    ├── start-cerebras.bat            ← запуск через Cerebras (1M токенов/день)
+    ├── start-together.bat            ← запуск через Together AI
+    ├── start-nvidia.bat              ← запуск через NVIDIA NIM (100+ моделей)
+    ├── start-claude-free.bat         ← бесплатный Claude (GitHub Models)
+    ├── install-opencode.bat          ← установка OpenCode (вариант C)
+    ├── start-opencode.bat            ← запуск OpenCode
+    ├── code-vscode.bat               ← открыть VS Code с Claude Code на free-моделях
+    └── ps1/                          ← PowerShell-версии всех скриптов (+ README)
+```
+
+> 🔁 **Авто-fallback:** в варианте A роутер автоматически переключается на другого
+> бесплатного провайдера при ошибке 429 (через `custom-router.js`). Достаточно задать
+> ключи нескольких провайдеров в `2-set-key.bat`.
+
+---
+
+## 🚀 Быстрый старт (3 минуты)
+
+1. Установи **Node.js LTS** → https://nodejs.org (кнопка LTS).
+2. Получи бесплатный ключ OpenRouter → https://openrouter.ai/keys (ключ вида `sk-or-v1-...`).
+3. Скопируй папку `.claude-code-router` в свой домашний каталог:
+   `C:\Users\ТВОЁ_ИМЯ\.claude-code-router\config.json`
+4. Запусти по очереди двойным кликом:
+   - `scripts\1-install.bat`
+   - `scripts\2-set-key.bat` (вставь ключ OpenRouter)
+   - `scripts\start-ccr.bat`
+
+Готово — откроется Claude Code, работающий на бесплатных моделях.
+
+📖 Подробности по шагам — в **INSTALL_WINDOWS.md**.
+
+---
+
+## 🟣 Хочу OpenCode (вариант C)
+1. `scripts\install-opencode.bat`
+2. `scripts\start-opencode.bat` → внутри выполни `/connect` → выбери OpenRouter → вставь ключ.
+
+📖 Подробности — в **OPENCODE.md**.
+
+## 🧩 Хочу в VS Code
+- **Claude Code на free-моделях:** `scripts\code-vscode.bat` (запускает роутер и открывает VS Code).
+- **OpenCode-панель в редакторе:** поставь расширение «OpenCode» из Marketplace.
+
+📖 Подробности — в **VSCODE.md**.
+
+## 🐳 Хочу в Docker
+```bash
+cd docker && cp .env.example .env   # вписать ключи
+docker compose up -d --build
+```
+Затем направь Claude Code на `http://127.0.0.1:3456`. 📖 Подробности — в **docker/README.md**.
+
+## 🟣 Хочу бесплатный Claude
+GitHub Models даёт настоящий **Claude 3.5 Sonnet (и GPT-4o) бесплатно** с суточным лимитом.
+1. Создай токен: https://github.com/settings/tokens
+2. `scripts\2-set-key.bat` → вставь его в поле GitHub.
+3. `scripts\start-claude-free.bat` (или в роутере `/model github,anthropic/claude-3.5-sonnet`).
+
+📖 Подробности — в **MODELS.md**.
+
+## 🤖 Хочу бесплатный AI-ревью PR
+Скопируй `.github/workflows/ai-code-review.yml` в свой репозиторий — ИИ будет комментировать
+каждый Pull Request бесплатно через GitHub Models. 📖 Подробности — в **CI_CODE_REVIEW.md**.
+
+## 💬 Хочу графическую оболочку (VS Code расширение)
+Своё расширение **Free Claude Chat** — чат-панель, выбор бесплатной модели, контекст из файлов,
+встроенный терминал и агентная правка файлов (с диффом). Сборка:
+```bash
+cd vscode-extension
+npm install
+npm run package        # создаст free-claude-chat-0.1.0.vsix
+code --install-extension free-claude-chat-0.1.0.vsix
+```
+📖 Подробности и настройки — в **vscode-extension/README.md**.

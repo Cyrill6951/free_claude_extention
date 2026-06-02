@@ -1,0 +1,38 @@
+@echo off
+chcp 65001 >nul
+title OpenCode - Запуск
+echo ============================================
+echo   Запуск OpenCode (бесплатные модели)
+echo ============================================
+echo.
+
+where opencode >nul 2>nul
+if errorlevel 1 (
+    echo [ОШИБКА] opencode не найден. Сначала запусти install-opencode.bat
+    echo (или перезапусти окно, чтобы PATH обновился).
+    pause
+    exit /b 1
+)
+
+REM Копируем глобальный конфиг, если его ещё нет
+set "OC_DIR=%USERPROFILE%\.config\opencode"
+if not exist "%OC_DIR%\opencode.json" (
+    echo Копирую opencode.json в %OC_DIR% ...
+    if not exist "%OC_DIR%" mkdir "%OC_DIR%"
+    copy /Y "%~dp0..\opencode\opencode.json" "%OC_DIR%\opencode.json" >nul
+)
+
+REM Если ключ OpenRouter сохранён в переменной — пробросим его в env
+if not "%OPENROUTER_API_KEY%"=="" (
+    set "OPENROUTER_API_KEY=%OPENROUTER_API_KEY%"
+)
+
+echo Запускаю OpenCode...
+echo Подсказки внутри OpenCode:
+echo    /connect   - привязать OpenRouter (вставь ключ sk-or-v1-...)
+echo    /models    - выбрать модель
+echo    /init      - проанализировать проект
+echo.
+call opencode
+
+pause

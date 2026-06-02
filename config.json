@@ -1,0 +1,132 @@
+# 🧠 Какие модели можно подключать и как их настраивать
+
+Этот комплект работает с **любой моделью, доступной через OpenAI-совместимый API**.
+Ниже — что именно можно подключить, где взять ключ, и как настроить в каждом из инструментов
+(CLI-роутер, прямое подключение, OpenCode, VS Code-расширение).
+
+---
+
+## 1. Провайдеры и их модели
+
+### 🟢 OpenRouter — главный, один ключ ко всему
+- Ключ: https://openrouter.ai/keys (`sk-or-v1-...`), список free: https://openrouter.ai/models?max_price=0
+- Бесплатные (суффикс `:free`):
+  - `deepseek/deepseek-chat-v3-0324:free` — лучший дефолт для кода ✅ tool-calling
+  - `deepseek/deepseek-r1:free` — рассуждение ✅
+  - `qwen/qwen3-coder:free` — код ✅
+  - `qwen/qwen3-235b-a22b:free` — большая ✅
+  - `meta-llama/llama-3.3-70b-instruct:free` — длинный контекст ✅
+  - `google/gemini-2.0-flash-exp:free` — быстрая, мультимодальная (видит картинки) ✅
+  - `openai/gpt-oss-20b:free` — открытая модель OpenAI ✅
+- Платные (если положить кредиты): любые из 300+ — Claude, GPT, Gemini Pro и т.д. (просто убери `:free`).
+
+### ⚡ Groq — очень быстрый
+- Ключ: https://console.groq.com/keys (`gsk_...`)
+- `llama-3.3-70b-versatile`, `qwen-2.5-coder-32b`, `deepseek-r1-distill-llama-70b`, `llama-3.1-8b-instant`
+
+### 🚀 Cerebras — 1M токенов/день, самый быстрый
+- Ключ: https://cloud.cerebras.ai (без карты, `csk-...`)
+- `llama-3.3-70b` ✅, `gpt-oss-120b`, `qwen-3-235b-a22b-instruct-2507`
+- ⚠️ Контекст ограничен ~8192 токенами на free-тарифе.
+
+### 🔷 Together AI — 200+ моделей
+- Ключ: https://api.together.xyz/settings/api-keys
+- `meta-llama/Llama-3.3-70B-Instruct-Turbo` ✅, `Qwen/Qwen2.5-Coder-32B-Instruct`, `deepseek-ai/DeepSeek-R1-Distill-Llama-70B`
+
+### 🟡 Google Gemini (AI Studio) — длинный контекст + vision
+- Ключ: https://aistudio.google.com/apikey (`AIza...`)
+- `gemini-2.0-flash`, `gemini-2.5-flash` (контекст до 1M, видят картинки)
+
+### 🟩 NVIDIA NIM — 100+ моделей, бесплатные кредиты (без карты)
+- Ключ: https://build.nvidia.com (`nvapi-...`) · Endpoint: `https://integrate.api.nvidia.com/v1`
+- `meta/llama-3.3-70b-instruct` ✅, `qwen/qwen2.5-coder-32b-instruct`, `deepseek-ai/deepseek-r1`,
+  `nvidia/llama-3.1-nemotron-70b-instruct`, `meta/llama-3.2-90b-vision-instruct` (vision)
+- ~5000 кредитов, 40 req/min. Подключение: роутер `/model nvidia,meta/llama-3.3-70b-instruct`,
+  прямой `scripts\start-nvidia.bat`, VS Code — провайдер `NVIDIA NIM`.
+
+### 🖥️ Ollama — локально, офлайн, бесплатно
+- Установка: https://ollama.com/download → `ollama pull qwen2.5-coder:7b`
+- `qwen2.5-coder:7b`, `deepseek-coder:6.7b`, `llama3.1:8b` (и любые скачанные)
+
+### 🟣 GitHub Models — БЕСПЛАТНЫЙ Claude (и GPT) с лимитом
+- Это самый простой способ получить **настоящий Claude бесплатно**.
+- Токен: https://github.com/settings/tokens (classic; scope `models:read` или без scope).
+- Endpoint: `https://models.github.ai/inference`
+- Модели: `anthropic/claude-3.5-sonnet`, `openai/gpt-4o`, `openai/gpt-4o-mini`,
+  `meta/llama-3.3-70b-instruct`, `deepseek/deepseek-r1`
+- ⚠️ Есть суточные лимиты запросов (зависят от аккаунта).
+- Как подключить:
+  - **CLI-роутер:** ключ в `2-set-key.bat` (поле GitHub) → `/model github,anthropic/claude-3.5-sonnet`
+  - **Прямое:** `scripts\start-claude-free.bat` (уже настроен на Claude 3.5 Sonnet)
+  - **VS Code:** провайдер `GitHub Models (Claude/GPT free)` в шапке, ключ — командой «Задать API-ключ»
+
+> ✅ = поддерживает **tool-calling** (нужно для агентной правки файлов). Чисто текстовые
+> модели годятся для чата/объяснений, но «падают» на инструментах. Полный список — в `FREE_MODELS.md`.
+
+---
+
+## 2. Как настраивать — по инструментам
+
+### A. Claude Code Router (CLI, вариант A) — рекомендуется
+Все провайдеры уже прописаны в `.claude-code-router/config.json`. Нужно лишь:
+1. Задать ключи: `scripts\2-set-key.bat` (OpenRouter/Groq/Cerebras/Together/Gemini).
+2. Запустить: `scripts\start-ccr.bat`.
+3. Переключать модель прямо в чате:
+   ```
+   /model openrouter,deepseek/deepseek-chat-v3-0324:free
+   /model cerebras,llama-3.3-70b
+   /model gemini,gemini-2.0-flash
+   /model ollama,qwen2.5-coder:7b
+   ```
+**Добавить новую модель:** открой `config.json`, в нужном провайдере допиши строку в `models`, затем `ccr restart`.
+**Добавить нового провайдера:** добавь блок в `Providers` (имя, `api_base_url` с `/chat/completions`, `api_key`, `models`).
+Авто-fallback при 429 настраивается в `custom-router.js` (цепочки провайдеров).
+
+### B. Прямое подключение (CLI, вариант B)
+Модель задаётся переменной окружения, провайдер — базовым URL:
+```powershell
+$env:ANTHROPIC_BASE_URL = "https://openrouter.ai/api/v1"   # или groq/cerebras/together/gemini
+$env:ANTHROPIC_API_KEY  = $env:OPENROUTER_API_KEY
+$env:ANTHROPIC_MODEL    = "deepseek/deepseek-chat-v3-0324:free"
+claude
+```
+Готовые батники: `start-direct.bat`, `start-groq.bat`, `start-cerebras.bat`, `start-together.bat`.
+
+### C. OpenCode (вариант C)
+Провайдеры/модели — в `opencode/opencode.json` (секция `provider`). Привязка ключа: внутри OpenCode `/connect`.
+Выбор модели: `/models`, формат `провайдер/модель`, напр. `openrouter/qwen/qwen3-coder:free`.
+**Добавить модель:** допиши её в `models` нужного провайдера в `opencode.json`.
+
+### D. VS Code расширение «Free Claude Chat»
+1. **Режим** (`freeClaudeChat.backendMode`):
+   - `direct` — расширение само ходит в провайдера;
+   - `router` — через локальный CCR (`http://127.0.0.1:3456`).
+2. **Провайдер** (в режиме direct): `freeClaudeChat.provider` = `openrouter|groq|cerebras|together|gemini|ollama`.
+3. **Модель**: выбирается в шапке панели (выпадающий список) или в `freeClaudeChat.model`.
+4. **Ключ**: команда «Free Claude: Задать API-ключ» (хранится в SecretStorage) **или** переменная окружения
+   (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `CEREBRAS_API_KEY`, `TOGETHER_API_KEY`, `GEMINI_API_KEY`).
+5. **Картинки**: для vision выбирай Gemini / Qwen-VL / GPT-4o (см. раздел 1).
+
+**Добавить свою модель в список выбора расширения:** открой `vscode-extension/src/providers.ts`,
+в нужном провайдере допиши id в массив `models`, пересобери (`npm run package`).
+
+---
+
+## 3. Быстрый выбор «что под какую задачу»
+| Задача | Рекомендация |
+|---|---|
+| Повседневный код | `deepseek/deepseek-chat-v3-0324:free` (OpenRouter) |
+| Скорость + большой объём | Cerebras `llama-3.3-70b` (контекст 8K) |
+| Сложное рассуждение | `deepseek/deepseek-r1:free` |
+| Длинный контекст / картинки | Gemini `gemini-2.0-flash` (до 1M) |
+| Приватность / офлайн | Ollama `qwen2.5-coder:7b` |
+| Максимальный выбор моделей | GitHub Models (GPT-4o, Claude и др. с лимитом) |
+
+## 4. Лимиты и обход
+Бесплатные тарифы ограничены (RPM/в день). Стратегии:
+- держи ключи **нескольких** провайдеров и переключайся при `429`;
+- в роутере (вариант A) fallback **автоматический** (`custom-router.js`);
+- Cerebras даёт самый большой суточный объём (1M токенов).
+
+> Списки моделей меняются — актуальное: https://openrouter.ai/models?max_price=0
+> и https://github.com/cheahjs/free-llm-api-resources

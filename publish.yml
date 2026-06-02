@@ -1,0 +1,27 @@
+@echo off
+chcp 65001 >nul
+title Free Claude Code - NVIDIA NIM
+echo ============================================
+echo   Claude Code через NVIDIA NIM (100+ моделей)
+echo ============================================
+echo.
+
+if "%NVIDIA_API_KEY%"=="" (
+    echo [ОШИБКА] NVIDIA_API_KEY не задан.
+    echo Ключ бесплатно (без карты): https://build.nvidia.com
+    echo Затем запусти 2-set-key.bat и вставь его в поле NVIDIA.
+    pause
+    exit /b 1
+)
+
+set "ANTHROPIC_BASE_URL=https://integrate.api.nvidia.com/v1"
+set "ANTHROPIC_API_KEY=%NVIDIA_API_KEY%"
+set "ANTHROPIC_MODEL=meta/llama-3.3-70b-instruct"
+set "ANTHROPIC_SMALL_FAST_MODEL=meta/llama-3.3-70b-instruct"
+
+echo Модель: %ANTHROPIC_MODEL%
+echo ВНИМАНИЕ: free-тариф ~40 запросов/мин, лимит кредитов.
+echo.
+call claude
+
+pause
